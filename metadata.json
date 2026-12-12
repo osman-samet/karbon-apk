@@ -1,0 +1,6 @@
+{
+  "name": "KARBON",
+  "description": "KARBON – Çevrimdışı çalışan, yerel bildirim destekli kişisel yaşam, görev, oyun, not ve finans yönetimi uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
