@@ -1,7 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications, type LocalNotificationSchema } from '@capacitor/local-notifications';
 import type {
-  KarbonCustomReminder,
   KarbonNotificationLog,
   KarbonSettings,
   KarbonStoreData,
@@ -9,8 +8,8 @@ import type {
 } from '../types/karbon';
 import { getTodayDateStr } from './storage';
 
-const CHANNEL_SOUND = 'karbon_reminders_sound';
-const CHANNEL_SILENT = 'karbon_reminders_silent';
+const CHANNEL_SOUND = 'karbon_reminders_sound_v2';
+const CHANNEL_SILENT = 'karbon_reminders_silent_v2';
 const SCHEDULED_IDS_KEY = 'karbon_scheduled_notification_ids';
 const FIRED_WEB_KEYS_KEY = 'karbon_fired_web_notifications';
 
@@ -20,13 +19,35 @@ export interface NotificationPermissionStatus {
   exactAlarm: 'granted' | 'denied' | 'not_applicable';
 }
 
+export interface NativeSyncStatus {
+  ok: boolean;
+  scheduledCount: number;
+  pendingCount: number;
+  reason?: 'web' | 'disabled' | 'permission_denied' | 'error';
+  errorMessage?: string;
+  syncedAt: number;
+}
+
+let lastSyncStatus: NativeSyncStatus = {
+  ok: true,
+  scheduledCount: 0,
+  pendingCount: 0,
+  syncedAt: Date.now(),
+};
+
+let syncMutex: Promise<NativeSyncStatus> = Promise.resolve(lastSyncStatus);
+
+export function getLastNativeSyncStatus(): NativeSyncStatus {
+  return lastSyncStatus;
+}
+
 export function hashToIntId(str: string): number {
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
     hash = (hash << 5) - hash + str.charCodeAt(i);
     hash |= 0;
   }
-  return Math.abs(hash) % 2000000000 + 1000;
+  return (Math.abs(hash) % 2000000000) + 1000;
 }
 
 export function formatTemplate(template: string, vars: Record<string, string | number>): string {
@@ -39,7 +60,9 @@ export function formatTemplate(template: string, vars: Record<string, string | n
 
 export function playNotificationChime(): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
@@ -47,8 +70,8 @@ export function playNotificationChime(): void {
     const osc1 = ctx.createOscillator();
     const gain1 = ctx.createGain();
     osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(587.33, now); // D5
-    osc1.frequency.exponentialRampToValueAtTime(880, now + 0.14); // A5
+    osc1.frequency.setValueAtTime(587.33, now);
+    osc1.frequency.exponentialRampToValueAtTime(880, now + 0.14);
     gain1.gain.setValueAtTime(0.001, now);
     gain1.gain.exponentialRampToValueAtTime(0.16, now + 0.03);
     gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
@@ -73,7 +96,7 @@ export async function ensureAndroidNotificationChannels(): Promise<void> {
       id: CHANNEL_SOUND,
       name: 'KARBON Hatırlatıcılar (Sesli)',
       description: 'Görev zamanı ve özel hatırlatma bildirimleri',
-      importance: 5,
+      importance: 4, // IMPORTANCE_HIGH -> heads-up banner + sound
       visibility: 1,
       vibration: true,
       lights: true,
@@ -84,9 +107,9 @@ export async function ensureAndroidNotificationChannels(): Promise<void> {
       id: CHANNEL_SILENT,
       name: 'KARBON Hatırlatıcılar (Sessiz)',
       description: 'Sessiz görev ve günlük özet hatırlatmaları',
-      importance: 3,
+      importance: 2, // IMPORTANCE_LOW -> silent notification in shade
       visibility: 1,
-      vibration: true,
+      vibration: false,
       lights: true,
       lightColor: '#2563EB',
     });
@@ -227,8 +250,7 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
         body,
         channelId,
         schedule: {
-          on: { hour: h, minute: m },
-          repeats: true,
+          on: { hour: h, minute: m, second: 0 },
           allowWhileIdle: true,
         },
         extra: { source: 'task', targetId: task.id, title, body },
@@ -251,8 +273,7 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
         body,
         channelId,
         schedule: {
-          on: { weekday, hour: h, minute: m },
-          repeats: true,
+          on: { weekday, hour: h, minute: m, second: 0 },
           allowWhileIdle: true,
         },
         extra: { source: 'task', targetId: task.id, title, body },
@@ -266,14 +287,19 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
         source: 'task',
         targetId: task.id,
       });
-    } else if (triggerDate.getTime() > now.getTime()) {
+    } else if (triggerDate.getTime() > now.getTime() - 59000) {
+      // Allow tasks created for the current minute to fire in 4 seconds instead of dropping
+      const effectiveAt =
+        triggerDate.getTime() <= now.getTime()
+          ? new Date(now.getTime() + 4000)
+          : triggerDate;
       nativePayload.push({
         id,
         title,
         body,
         channelId,
         schedule: {
-          at: triggerDate,
+          at: effectiveAt,
           allowWhileIdle: true,
         },
         extra: { source: 'task', targetId: task.id, title, body },
@@ -303,8 +329,7 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
         body: rem.body,
         channelId,
         schedule: {
-          on: { hour: baseDate.getHours(), minute: baseDate.getMinutes() },
-          repeats: true,
+          on: { hour: baseDate.getHours(), minute: baseDate.getMinutes(), second: 0 },
           allowWhileIdle: true,
         },
         extra: { source: 'custom', targetId: rem.id, title: rem.title, body: rem.body },
@@ -329,8 +354,8 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
             weekday: baseDate.getDay() + 1,
             hour: baseDate.getHours(),
             minute: baseDate.getMinutes(),
+            second: 0,
           },
-          repeats: true,
           allowWhileIdle: true,
         },
         extra: { source: 'custom', targetId: rem.id, title: rem.title, body: rem.body },
@@ -343,14 +368,18 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
         source: 'custom',
         targetId: rem.id,
       });
-    } else if (baseDate.getTime() > now.getTime()) {
+    } else if (baseDate.getTime() > now.getTime() - 59000) {
+      const effectiveAt =
+        baseDate.getTime() <= now.getTime()
+          ? new Date(now.getTime() + 4000)
+          : baseDate;
       nativePayload.push({
         id,
         title: rem.title,
         body: rem.body,
         channelId,
         schedule: {
-          at: baseDate,
+          at: effectiveAt,
           allowWhileIdle: true,
         },
         extra: { source: 'custom', targetId: rem.id, title: rem.title, body: rem.body },
@@ -380,8 +409,7 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
         body,
         channelId,
         schedule: {
-          on: { hour: hh, minute: mm },
-          repeats: true,
+          on: { hour: hh, minute: mm, second: 0 },
           allowWhileIdle: true,
         },
         extra: { source: 'daily', title, body },
@@ -409,8 +437,7 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
         body,
         channelId,
         schedule: {
-          on: { hour: hh, minute: mm },
-          repeats: true,
+          on: { hour: hh, minute: mm, second: 0 },
           allowWhileIdle: true,
         },
         extra: { source: 'incomplete', title, body },
@@ -428,10 +455,35 @@ export function computeDesiredSchedule(data: KarbonStoreData): {
   return { nativePayload, upcomingSummary };
 }
 
-export async function syncNativeNotifications(data: KarbonStoreData): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return;
+async function runNativeSyncInternal(data: KarbonStoreData): Promise<NativeSyncStatus> {
+  if (!Capacitor.isNativePlatform()) {
+    const status: NativeSyncStatus = {
+      ok: true,
+      scheduledCount: 0,
+      pendingCount: 0,
+      reason: 'web',
+      syncedAt: Date.now(),
+    };
+    lastSyncStatus = status;
+    return status;
+  }
+
   try {
     await ensureAndroidNotificationChannels();
+
+    const perm = await LocalNotifications.checkPermissions();
+    if (perm.display !== 'granted') {
+      const status: NativeSyncStatus = {
+        ok: false,
+        scheduledCount: 0,
+        pendingCount: 0,
+        reason: 'permission_denied',
+        errorMessage: 'Android bildirim izni henüz verilmedi.',
+        syncedAt: Date.now(),
+      };
+      lastSyncStatus = status;
+      return status;
+    }
 
     // Cancel previously scheduled KARBON notifications
     let previousIds: number[] = [];
@@ -442,8 +494,8 @@ export async function syncNativeNotifications(data: KarbonStoreData): Promise<vo
       previousIds = [];
     }
 
-    const pending = await LocalNotifications.getPending();
-    const pendingIds = pending.notifications.map((n) => n.id);
+    const pendingBefore = await LocalNotifications.getPending();
+    const pendingIds = pendingBefore.notifications.map((n) => n.id);
     const allToCancel = Array.from(new Set([...previousIds, ...pendingIds]));
     if (allToCancel.length > 0) {
       await LocalNotifications.cancel({
@@ -451,19 +503,138 @@ export async function syncNativeNotifications(data: KarbonStoreData): Promise<vo
       });
     }
 
+    if (!data.settings.notifications.enabled) {
+      localStorage.setItem(SCHEDULED_IDS_KEY, JSON.stringify([]));
+      const status: NativeSyncStatus = {
+        ok: true,
+        scheduledCount: 0,
+        pendingCount: 0,
+        reason: 'disabled',
+        syncedAt: Date.now(),
+      };
+      lastSyncStatus = status;
+      return status;
+    }
+
     const { nativePayload } = computeDesiredSchedule(data);
+    let scheduledIds: number[] = [];
+
     if (nativePayload.length > 0) {
-      await LocalNotifications.schedule({ notifications: nativePayload });
-      localStorage.setItem(
-        SCHEDULED_IDS_KEY,
-        JSON.stringify(nativePayload.map((n) => n.id))
-      );
+      try {
+        await LocalNotifications.schedule({ notifications: nativePayload });
+        scheduledIds = nativePayload.map((n) => n.id);
+      } catch {
+        // Fallback: schedule each item individually so one bad entry never blocks all alarms
+        for (const item of nativePayload) {
+          try {
+            await LocalNotifications.schedule({ notifications: [item] });
+            scheduledIds.push(item.id);
+          } catch {
+            // Try without allowWhileIdle if OEM/exact alarm restriction blocked it
+            try {
+              const relaxedItem: LocalNotificationSchema = {
+                ...item,
+                schedule: item.schedule
+                  ? { ...item.schedule, allowWhileIdle: false }
+                  : undefined,
+              };
+              await LocalNotifications.schedule({ notifications: [relaxedItem] });
+              scheduledIds.push(item.id);
+            } catch {
+              // ignore individual item failure
+            }
+          }
+        }
+      }
+      localStorage.setItem(SCHEDULED_IDS_KEY, JSON.stringify(scheduledIds));
     } else {
       localStorage.setItem(SCHEDULED_IDS_KEY, JSON.stringify([]));
     }
-  } catch {
-    // Native scheduling failed silently without crashing UI
+
+    const pendingAfter = await LocalNotifications.getPending();
+    const status: NativeSyncStatus = {
+      ok: true,
+      scheduledCount: scheduledIds.length,
+      pendingCount: pendingAfter.notifications.length,
+      syncedAt: Date.now(),
+    };
+    lastSyncStatus = status;
+    return status;
+  } catch (err) {
+    const status: NativeSyncStatus = {
+      ok: false,
+      scheduledCount: 0,
+      pendingCount: 0,
+      reason: 'error',
+      errorMessage: err instanceof Error ? err.message : 'Yerel zamanlama hatası',
+      syncedAt: Date.now(),
+    };
+    lastSyncStatus = status;
+    return status;
   }
+}
+
+export function syncNativeNotifications(data: KarbonStoreData): Promise<NativeSyncStatus> {
+  syncMutex = syncMutex.then(
+    () => runNativeSyncInternal(data),
+    () => runNativeSyncInternal(data)
+  );
+  return syncMutex;
+}
+
+async function getReadyServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing) return existing;
+    const ready = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    return ready;
+  } catch {
+    return null;
+  }
+}
+
+async function showWebOsNotification(
+  title: string,
+  body: string,
+  soundEnabled: boolean,
+  id: number
+): Promise<boolean> {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+    return false;
+  }
+  try {
+    const reg = await getReadyServiceWorkerRegistration();
+    if (reg) {
+      await reg.showNotification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        silent: !soundEnabled,
+        tag: `karbon-${id}`,
+      });
+      return true;
+    }
+    new Notification(title, {
+      body,
+      icon: '/pwa-192x192.png',
+      silent: !soundEnabled,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface DispatchNotificationResult {
+  log: KarbonNotificationLog;
+  systemDelivered: boolean;
+  errorMessage?: string;
 }
 
 export async function dispatchImmediateNotification(params: {
@@ -472,82 +643,98 @@ export async function dispatchImmediateNotification(params: {
   soundEnabled: boolean;
   source: KarbonNotificationLog['source'];
   targetId?: string;
-}): Promise<KarbonNotificationLog> {
-  const id = Math.floor(Date.now() % 1000000000);
+  delaySeconds?: number;
+}): Promise<DispatchNotificationResult> {
+  const id = Math.floor(Date.now() % 1000000000) + Math.floor(Math.random() * 100);
   const channelId = params.soundEnabled ? CHANNEL_SOUND : CHANNEL_SILENT;
+  const delaySec = params.delaySeconds && params.delaySeconds > 0 ? params.delaySeconds : 0;
+  let systemDelivered = false;
+  let errorMessage: string | undefined;
 
   if (Capacitor.isNativePlatform()) {
     try {
       await ensureAndroidNotificationChannels();
-      await LocalNotifications.schedule({
-        notifications: [
-          {
-            id,
+      let perm = await LocalNotifications.checkPermissions();
+      if (perm.display !== 'granted') {
+        perm = await LocalNotifications.requestPermissions();
+      }
+      if (perm.display !== 'granted') {
+        errorMessage = 'Android bildirim izni verilmediği için sistem bildirimi gösterilemedi.';
+      } else {
+        const schema: LocalNotificationSchema = {
+          id,
+          title: params.title,
+          body: params.body,
+          channelId,
+          extra: {
+            source: params.source,
+            targetId: params.targetId,
             title: params.title,
             body: params.body,
-            channelId,
-            schedule: { at: new Date(Date.now() + 250), allowWhileIdle: true },
-            extra: {
-              source: params.source,
-              targetId: params.targetId,
-              title: params.title,
-              body: params.body,
-            },
           },
-        ],
-      });
-    } catch {
-      // ignore
+        };
+        if (delaySec > 0) {
+          // Delayed test uses AlarmManager so user can minimize/close app and verify background alarm
+          schema.schedule = {
+            at: new Date(Date.now() + delaySec * 1000),
+            allowWhileIdle: true,
+          };
+        }
+        // When delaySec === 0, omitting `schedule` fires NotificationManager.notify() immediately
+        // without risking AlarmManager's past-timestamp drop.
+        await LocalNotifications.schedule({ notifications: [schema] });
+        systemDelivered = true;
+      }
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : 'Bildirim gönderilemedi.';
     }
   } else {
-    if (params.soundEnabled) {
-      playNotificationChime();
-    }
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      try {
-        if ('serviceWorker' in navigator) {
-          const reg = await navigator.serviceWorker.getRegistration();
-          if (reg) {
-            await reg.showNotification(params.title, {
-              body: params.body,
-              icon: '/pwa-192x192.png',
-              badge: '/pwa-192x192.png',
-              silent: !params.soundEnabled,
-              tag: `karbon-${id}`,
-            });
-          } else {
-            new Notification(params.title, {
-              body: params.body,
-              icon: '/pwa-192x192.png',
-              silent: !params.soundEnabled,
-            });
-          }
-        } else {
-          new Notification(params.title, {
-            body: params.body,
-            icon: '/pwa-192x192.png',
-            silent: !params.soundEnabled,
-          });
-        }
-      } catch {
-        // Fallback when Notification constructor restricted in iframe
+    if (delaySec > 0) {
+      systemDelivered =
+        typeof Notification !== 'undefined' && Notification.permission === 'granted';
+      setTimeout(async () => {
+        if (params.soundEnabled) playNotificationChime();
+        await showWebOsNotification(params.title, params.body, params.soundEnabled, id);
+      }, delaySec * 1000);
+      if (!systemDelivered) {
+        errorMessage =
+          typeof Notification === 'undefined'
+            ? 'Bu tarayıcı masaüstü/mobil bildirim API desteklemiyor.'
+            : 'Tarayıcı bildirim izni kapalı olduğu için yalnızca uygulama içi uyarı gösterilir.';
+      }
+    } else {
+      if (params.soundEnabled) {
+        playNotificationChime();
+      }
+      systemDelivered = await showWebOsNotification(
+        params.title,
+        params.body,
+        params.soundEnabled,
+        id
+      );
+      if (!systemDelivered && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+        errorMessage = 'Tarayıcı/PWA bildirim izni verilmedi.';
       }
     }
   }
 
   return {
-    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    notificationId: id,
-    title: params.title,
-    body: params.body,
-    source: params.source,
-    targetId: params.targetId,
-    triggeredAt: Date.now(),
-    read: false,
+    log: {
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      notificationId: id,
+      title: params.title,
+      body: params.body,
+      source: params.source,
+      targetId: params.targetId,
+      triggeredAt: Date.now() + delaySec * 1000,
+      read: false,
+    },
+    systemDelivered,
+    errorMessage,
   };
 }
 
-// Web/PWA active-session scheduler check (runs every 20s in browser so web users also receive due reminders)
+// Web/PWA active-session scheduler check with a 15-minute grace window so throttled mobile timers don't miss reminders
 export function checkDueWebReminders(
   data: KarbonStoreData,
   settings: KarbonSettings
@@ -557,7 +744,7 @@ export function checkDueWebReminders(
 
   const now = new Date();
   const today = getTodayDateStr();
-  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const graceWindowMs = 15 * 60 * 1000;
 
   let firedMap: Record<string, boolean> = {};
   try {
@@ -575,7 +762,6 @@ export function checkDueWebReminders(
 
   const markFired = (key: string) => {
     firedMap[key] = true;
-    // Prune old keys if map grows large
     const keys = Object.keys(firedMap);
     if (keys.length > 200) {
       for (const oldKey of keys.slice(0, 100)) {
@@ -585,28 +771,34 @@ export function checkDueWebReminders(
     localStorage.setItem(FIRED_WEB_KEYS_KEY, JSON.stringify(firedMap));
   };
 
-  // Tasks due at current minute
+  const isDueNow = (targetDate: Date | null): boolean => {
+    if (!targetDate) return false;
+    const diff = now.getTime() - targetDate.getTime();
+    return diff >= 0 && diff <= graceWindowMs;
+  };
+
+  // 1. Tasks due within grace window
   for (const task of data.tasks) {
     if (!task.reminderEnabled) continue;
     if (task.frequency === 'once' && task.completed) continue;
     if (task.frequency !== 'once' && task.completedDates.includes(today)) continue;
-
-    const baseDate = parseDateTime(
-      task.frequency === 'daily' ? today : task.date,
-      task.time
-    );
-    if (!baseDate) continue;
 
     if (task.frequency === 'weekly') {
       const originalDate = parseDateTime(task.date, task.time);
       if (originalDate && originalDate.getDay() !== now.getDay()) continue;
     }
 
+    const baseDate = parseDateTime(
+      task.frequency === 'once' ? task.date : today,
+      task.time
+    );
+    if (!baseDate) continue;
+
     const triggerDate = new Date(baseDate.getTime() - (task.reminderMinutesBefore || 0) * 60000);
     const triggerHHMM = `${String(triggerDate.getHours()).padStart(2, '0')}:${String(triggerDate.getMinutes()).padStart(2, '0')}`;
-
     const fireKey = `task-${task.id}-${today}-${triggerHHMM}`;
-    if (triggerHHMM === hhmm && !firedMap[fireKey]) {
+
+    if (!firedMap[fireKey] && isDueNow(triggerDate)) {
       markFired(fireKey);
       due.push({
         title: formatTemplate(
@@ -623,7 +815,7 @@ export function checkDueWebReminders(
     }
   }
 
-  // Custom reminders
+  // 2. Custom reminders
   for (const rem of data.customReminders) {
     if (!rem.enabled) continue;
     if (rem.repeat === 'none' && rem.date !== today) continue;
@@ -631,8 +823,10 @@ export function checkDueWebReminders(
       const orig = parseDateTime(rem.date, rem.time);
       if (orig && orig.getDay() !== now.getDay()) continue;
     }
+
+    const triggerDate = parseDateTime(rem.repeat === 'none' ? rem.date : today, rem.time);
     const fireKey = `custom-${rem.id}-${today}-${rem.time}`;
-    if (rem.time === hhmm && !firedMap[fireKey]) {
+    if (!firedMap[fireKey] && isDueNow(triggerDate)) {
       markFired(fireKey);
       due.push({
         title: rem.title,
@@ -645,10 +839,11 @@ export function checkDueWebReminders(
 
   const activeCount = data.tasks.filter((t) => !isTaskDoneForToday(t, today)).length;
 
-  // Daily summary
+  // 3. Daily summary
   if (settings.notifications.dailySummaryEnabled) {
+    const triggerDate = parseDateTime(today, settings.notifications.dailySummaryTime);
     const fireKey = `daily-${today}-${settings.notifications.dailySummaryTime}`;
-    if (settings.notifications.dailySummaryTime === hhmm && !firedMap[fireKey]) {
+    if (!firedMap[fireKey] && isDueNow(triggerDate)) {
       markFired(fireKey);
       due.push({
         title: formatTemplate(settings.notifications.dailySummaryTitle, { sayi: activeCount }),
@@ -658,10 +853,11 @@ export function checkDueWebReminders(
     }
   }
 
-  // Incomplete tasks reminder
+  // 4. Incomplete tasks reminder
   if (settings.notifications.incompleteReminderEnabled && activeCount > 0) {
+    const triggerDate = parseDateTime(today, settings.notifications.incompleteReminderTime);
     const fireKey = `incomplete-${today}-${settings.notifications.incompleteReminderTime}`;
-    if (settings.notifications.incompleteReminderTime === hhmm && !firedMap[fireKey]) {
+    if (!firedMap[fireKey] && isDueNow(triggerDate)) {
       markFired(fireKey);
       due.push({
         title: formatTemplate(settings.notifications.incompleteReminderTitle, { sayi: activeCount }),

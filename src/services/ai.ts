@@ -1,15 +1,18 @@
+import { Capacitor } from '@capacitor/core';
 import type {
   KarbonAiMessage,
   KarbonAiProposedActions,
   KarbonStoreData,
 } from '../types/karbon';
 import { getTodayDateStr } from './storage';
+import { runLocalKarbonAssistant } from './localAssistant';
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
 export interface AssistantApiResponse {
   reply: string;
   proposedActions: KarbonAiProposedActions;
+  engine: 'gemini' | 'local';
 }
 
 export async function askKarbonAssistant(params: {
@@ -19,6 +22,16 @@ export async function askKarbonAssistant(params: {
 }): Promise<AssistantApiResponse> {
   const { prompt, data, history } = params;
   const today = getTodayDateStr();
+
+  // If running inside native Android APK without a configured remote API server, or offline,
+  // immediately use the on-device local assistant engine so the phone app works seamlessly.
+  const isNativeWithoutRemoteApi = Capacitor.isNativePlatform() && !API_BASE;
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  if (isNativeWithoutRemoteApi || isOffline) {
+    const localRes = runLocalKarbonAssistant(prompt, data);
+    return { ...localRes, engine: 'local' };
+  }
 
   const totalIncome = data.transactions
     .filter((t) => t.type === 'income')
@@ -74,22 +87,36 @@ export async function askKarbonAssistant(params: {
       body: JSON.stringify(payload),
     });
   } catch {
-    throw new Error(
-      'Yapay zeka sunucusuna bağlanılamadı. Çevrimdışı moddaysanız internet bağlantınızı kontrol edin.'
-    );
+    // Network unreachable (e.g., offline PWA or unreachable remote server): use local assistant
+    const localRes = runLocalKarbonAssistant(prompt, data);
+    return { ...localRes, engine: 'local' };
   }
 
-  const body = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    // Static SPA host / Capacitor WebView returned HTML instead of API JSON: use local assistant
+    const localRes = runLocalKarbonAssistant(prompt, data);
+    return { ...localRes, engine: 'local' };
+  }
+
+  const body = await res.json().catch(() => null);
   if (!res.ok) {
     throw new Error(body?.error || `Sunucu hatası (${res.status})`);
   }
 
+  if (!body || typeof body.reply !== 'string' || !body.reply.trim()) {
+    throw new Error('Yapay zeka sunucusundan geçerli bir yanıt alınamadı.');
+  }
+
   return {
-    reply: body.reply || 'Yanıt alındı.',
+    reply: body.reply,
     proposedActions: {
-      tasks: body.proposedActions?.tasks || [],
-      notes: body.proposedActions?.notes || [],
-      transactions: body.proposedActions?.transactions || [],
+      tasks: Array.isArray(body.proposedActions?.tasks) ? body.proposedActions.tasks : [],
+      notes: Array.isArray(body.proposedActions?.notes) ? body.proposedActions.notes : [],
+      transactions: Array.isArray(body.proposedActions?.transactions)
+        ? body.proposedActions.transactions
+        : [],
     },
+    engine: 'gemini',
   };
 }

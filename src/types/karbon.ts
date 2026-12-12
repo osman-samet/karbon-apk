@@ -144,6 +144,7 @@ export interface KarbonAiMessage {
   role: 'user' | 'assistant';
   text: string;
   createdAt: number;
+  engine?: 'gemini' | 'local';
   proposedActions?: KarbonAiProposedActions;
   actionsApplied?: boolean;
 }

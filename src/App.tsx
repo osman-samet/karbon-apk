@@ -614,6 +614,8 @@ export default function App() {
             {activeTab === 'home' && (
               <HomeView
                 data={data}
+                permissionStatus={permissionStatus}
+                onRequestPermissions={handleRequestPermissions}
                 onNavigate={setActiveTab}
                 onQuickAdd={handleQuickAdd}
                 onToggleTaskToday={handleToggleTask}

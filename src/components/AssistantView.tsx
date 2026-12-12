@@ -177,6 +177,11 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
                     }`}
                   >
                     <p className="whitespace-pre-wrap">{msg.text}</p>
+                    {!isUser && msg.engine && (
+                      <p className="mt-1.5 text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                        {msg.engine === 'gemini' ? 'Gemini AI' : 'Çevrimdışı Yerel Motor'}
+                      </p>
+                    )}
 
                     {/* Structured Proposed Actions Card */}
                     {!isUser && actionAvailable && msg.proposedActions && (

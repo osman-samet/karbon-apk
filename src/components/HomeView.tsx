@@ -24,11 +24,16 @@ import {
   isTaskScheduledForToday,
 } from '../utils/formatters';
 import { getTodayDateStr } from '../services/storage';
-import { computeDesiredSchedule } from '../services/notifications';
+import {
+  computeDesiredSchedule,
+  type NotificationPermissionStatus,
+} from '../services/notifications';
 import karbonEmblem from '../assets/images/karbon_emblem_1797029363973.jpg';
 
 interface HomeViewProps {
   data: KarbonStoreData;
+  permissionStatus: NotificationPermissionStatus;
+  onRequestPermissions: () => void;
   onNavigate: (tab: AppTab) => void;
   onQuickAdd: (target: 'task' | 'note' | 'transaction') => void;
   onToggleTaskToday: (taskId: string) => void;
@@ -36,6 +41,8 @@ interface HomeViewProps {
 
 export const HomeView: React.FC<HomeViewProps> = ({
   data,
+  permissionStatus,
+  onRequestPermissions,
   onNavigate,
   onQuickAdd,
   onToggleTaskToday,
@@ -70,6 +77,31 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {data.settings.notifications.enabled && permissionStatus.permission === 'prompt' && (
+        <section className="karbon-glass flex flex-col gap-3 rounded-2xl border-blue-500/30 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600/15 text-blue-600 dark:text-sky-400">
+              <Bell className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                Görev hatırlatmaları için bildirim izni gerekli
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Zamanlanmış görev bildirimlerini cihazında almak için izin ver.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRequestPermissions}
+            className="karbon-btn-primary min-h-[40px] rounded-xl px-4 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+          >
+            Bildirimlere İzin Ver
+          </button>
+        </section>
+      )}
+
       {/* Elevated Hero Greeting & Personalization Card */}
       <section className="karbon-glass-hero relative overflow-hidden rounded-3xl p-5 sm:p-7">
         <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-blue-500/20 blur-3xl dark:bg-sky-500/20" />
